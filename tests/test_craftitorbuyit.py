@@ -92,6 +92,17 @@ GetTradeSkillReagentItemLink = function(i, j)
     return ILink(g[1])
 end
 IsTradeSkillLinked = function() return LINKED end
+GetTradeSkillCooldown = function(i) return rec(i).cd end
+SEL = 0
+GetTradeSkillSelectionIndex = function() return SEL end
+TradeSkillFrame = CreateFrame("Frame", "TradeSkillFrame", UIParent)
+TradeSkillFrame:Show()
+
+-- Tooltip lines, so the craft/buy line and button tooltips can be checked.
+TIPLINES = {}
+GameTooltip.AddLine = function(self, l) TIPLINES[#TIPLINES + 1] = tostring(l) end
+GameTooltip.AddDoubleLine = function(self, l, r) TIPLINES[#TIPLINES + 1] = tostring(l) .. " || " .. tostring(r) end
+function TipText() return table.concat(TIPLINES, " ## ") end
 
 -- The classic enchanting window. CR = { line = {...}, list = {...} }
 CR = nil
@@ -432,7 +443,7 @@ junk = ("CraftItOrBuyItDB = { staleDays = 'x', tab = 5, sortKey = 'nope', minima
         " windowPosition = { 'TOPLEFT' } }")
 lua, g = session(saved=junk)
 d = g.CraftItOrBuyItDB
-check("junk settings repaired", d.staleDays == 2 and d.tab == "All" and d.sortKey == "verdict" and d.minimapAngle == 225
+check("junk settings repaired", d.staleDays == 2 and d.tab == "All" and d.sort.compare.key == "verdict" and d.minimapAngle == 225
       and d.windowPosition is None and d.vendor[5] is None)
 rec = d.chars["A-B"].profs["Tailoring"].recipes
 check("junk recipes dropped, good ones kept and clamped", rec[1] is None and rec[3] is None and rec[2].min == 1)
@@ -540,6 +551,245 @@ lua, g = session(saved="CraftItOrBuyItDB = { chars = { ['Weaver-Earthwind'] = { 
 f = g.ADDON_NS.CharData().favorites
 check("junk favorites dropped, good ones kept", f[1] is None and f["x"] is None and f["Tailoring/5"] is True)
 g.RunSlash("/cibi")
+done(g)
+
+# 13. Profit mode
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi")
+vest = g.Eval(2385)
+check("profit = AH price after the 5% cut minus craft cost", vest.sellUnit == 190 and vest.profit == 160)
+check("profit % of craft cost", vest.profitPct == 533)
+g.Click(g.FindButton("Profit"))
+names = row_names(g)
+check("Profit mode sorts by profit, best first",
+      names[:4] == ["Brown Linen Vest", "Copper Buckle Belt", "Bolt of Linen Cloth", "Linen Bandage Pack"])
+check("Profit mode never lists things you can't sell", "Soulbound Robe" not in names)
+check("Profit mode headers", g.FindButton("Profit (each) v") is not None and g.FindButton("Sells for") is not None)
+check("profit column text", "+1s 60c" in strip(window(g).rows[1].verdict._text))
+g.Click(g.FindButton("Profitable only"))
+names = row_names(g)
+check("Profitable only hides losses and unknowns", "Cheap Shirt" not in names and "Plain Cap" not in names
+      and "Rare Cloak" not in names and len(names) == 4)
+check("Show craft-only can't be used in Profit mode", g.FindButton("Show craft-only") is None)
+g.Click(g.FindButton("Sells for"))
+check("sort by sale price", row_names(g)[0] == "Brown Linen Vest" and g.CraftItOrBuyItDB.sort.profit.key == "sell")
+g.Click(row_by_name(g, "Brown Linen Vest"))
+check("detail pane shows the sale line", any("Sells for" in t for t in visible_texts(g, "Sells for")))
+g.RunSlash("/cibi profit")
+check("/cibi profit prints the most profitable", any("Brown Linen Vest: craft" in l and "profit 1s 60c" in l for l in chat(g)))
+saved = g.SaveVariables()
+done(g)
+lua, g = session(saved=saved)
+g.RunSlash("/cibi")
+check("the mode is remembered", g.CraftItOrBuyItDB.mode == "profit" and g.FindButton("Profitable only") is not None)
+done(g)
+
+# 14. Leveling mode
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi")
+g.Click(g.FindButton("Leveling"))
+names = row_names(g)
+check("Leveling skips grey recipes", "Bolt of Linen Cloth" not in names)
+check("Leveling sorts by cost per point (soulbound items still level)",
+      names[:7] == ["Rare Cloak", "Soulbound Robe", "Cheap Shirt", "Linen Bandage Pack", "Plain Cap", "Copper Buckle Belt", "Brown Linen Vest"])
+check("green costs 4x per point", g.Eval(2385).perPoint == 120)
+check("Hide grey can't be used in Leveling", g.FindButton("Hide grey") is None)
+check("Leveling headers", g.FindButton("Per point v") is not None and g.FindButton("Skill-up") is not None)
+check("rows show the chance", "25%" in strip(row_by_name(g, "Brown Linen Vest").buy._text))
+g.Click(g.FindButton("Skip green"))
+check("Skip green hides green recipes", "Brown Linen Vest" not in row_names(g))
+g.RunSlash("/cibi level")
+check("/cibi level prints the cheapest points", any("Rare Cloak (Tailoring)" in l and "per point" in l for l in chat(g)))
+done(g)
+
+# 15. Cooldowns and "enough for"
+lua, g = session(setup="OWN[2589] = { 12, 0 }", after="Visit({ { 2320, 10, 1, -1 } })")
+lua.execute("TAILORING.list[8].cd = 3600")  # Rare Cloak
+g.OpenTS(g.TAILORING)
+r = g.ADDON_NS.CharData().profs["Tailoring"].recipes[90006]
+check("cooldown recorded", r.cd is True and r.cdUntil is not None)
+cloak = g.Eval(90006)
+check("cooldown left worked out", cloak.cdLeft is not None and 3500 < cloak.cdLeft <= 3600)
+check("can-make count from your bags", g.Eval(90010).canMake == 2 and cloak.canMake == 12)
+g.RunSlash("/cibi")
+g.Click(row_by_name(g, "Rare Cloak"))
+check("detail shows the cooldown and the count",
+      any("On cooldown" in t and "enough for 12" in t for t in visible_texts(g, "On cooldown")))
+lua.execute("NOW = NOW + 4000")
+check("cooldown gone after it runs out", g.Eval(90006).cdLeft is None)
+lua.execute("TAILORING.list[8].cd = nil")
+g.OpenTS(g.TAILORING)
+check("cooldown flag kept when a later read doesn't see it", g.ADDON_NS.CharData().profs["Tailoring"].recipes[90006].cd is True)
+done(g)
+
+# 16. Item tooltip line
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+check("tooltip hook installed", g.ADDON_NS.hookMode in ("OnTooltipSetItem", "TooltipDataProcessor"))
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2568)
+tip = strip(g.TipText())
+check("tooltip line: craft cost, buy price, verdict", "Craft" in tip and "buy" in tip and "+1s 70c" in tip)
+lua.execute("TIPLINES = {}")
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2589)
+check("no line for things nobody can craft", strip(g.TipText()) == "")
+g.EnterCombat()
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2568)
+check("no line in combat by default", strip(g.TipText()) == "")
+g.CraftItOrBuyItDB.tooltipInCombat = True
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2568)
+check("...unless asked for", "Craft" in strip(g.TipText()))
+g.LeaveCombat()
+lua.execute("TIPLINES = {}")
+g.CraftItOrBuyItDB.tooltip = False
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2568)
+check("tooltip option off: no line", strip(g.TipText()) == "")
+g.CraftItOrBuyItDB.tooltip = True
+saved = g.SaveVariables()
+done(g)
+lua, g = session(saved=saved, player="{ player = { name = 'Alt', realm = 'Earthwind' } }")
+g.ADDON_NS.AddTooltipLine(g.GameTooltip, 2568)
+check("an alt's recipe shows on the tooltip with its name", "(Weaver)" in strip(g.TipText()))
+done(g)
+
+# 17. The button on the profession window
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+lua.execute("SEL = 3")  # Brown Linen Vest
+g.OpenTS(g.TAILORING)
+b = g.FindButton("Craft or Buy?")
+check("Craft or Buy? button on the profession window", b is not None)
+lua.execute("TIPLINES = {}")
+g.Hover(b)
+check("its tooltip gives the selected recipe's verdict", "Craft it" in strip(g.TipText()))
+g.Click(b)
+w = window(g)
+check("it opens the window on that recipe", w.IsShown(w) and g.CraftItOrBuyItDB.tab == "Tailoring"
+      and w.selected == "Tailoring/2385" and strip(w.detail.title._text) == "Brown Linen Vest")
+g.Click(g.FindButton("Crafting wins only"))
+lua.execute("SEL = 7")  # Cheap Shirt: buying wins, so the filter hides it
+g.Click(b)
+check("a recipe hidden by filters is still shown when opened from the button",
+      "Cheap Shirt" in row_names(g) and strip(w.detail.title._text) == "Cheap Shirt")
+g.CraftItOrBuyItDB.profButton = False
+g.ADDON_NS.UpdateProfessionButtons()
+check("button can be turned off", g.FindButton("Craft or Buy?") is None)
+lua.execute("""TS = nil
+C_TradeSkillUI = { GetBaseProfessionInfo = function() return { professionName = "Tailoring" } end }
+ProfessionsFrame = { CraftingPage = { SchematicForm = { currentRecipeInfo = { recipeID = 2385 } } } }""")
+prof, key = g.ADDON_NS.SelectedInWindow("trade")
+check("newer profession window: selected recipe found", prof == "Tailoring" and key == 2385)
+done(g)
+
+# 18. Basket
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi basket")
+check("/cibi basket when empty says so", any("basket is empty" in l for l in chat(g)))
+g.RunSlash("/cibi")
+w = window(g)
+g.Click(row_by_name(g, "Brown Linen Vest"))
+g.Click(g.FindButton("+"))
+g.Click(g.FindButton("+"))
+g.Click(g.FindButton("Add to basket"))
+g.Click(g.FindButton("Add to basket"))
+check("adding the same recipe again adds to its amount", len(L(g.CraftItOrBuyItDB.basket)) == 1
+      and g.CraftItOrBuyItDB.basket[1].amount == 6)
+g.Click(row_by_name(g, "Cheap Shirt"))
+g.Click(g.FindButton("Add to basket"))
+check("basket button counts recipes", g.FindButton("Basket (2)") is not None)
+g.Click(g.FindButton("Basket (2)"))
+check("basket panel lists them", w.basketPanel.IsShown(w.basketPanel)
+      and strip(w.basketPanel.rows[1].text._text).startswith("6x Brown Linen Vest"))
+g.Click(w.basketPanel.shop)
+sl = [str(x) for x in L(g.SHOPPING.strings)] if g.SHOPPING else []
+check("one shopping list for the whole basket", any('"Linen Cloth"' in x and x.endswith(";12") for x in sl)
+      and any('"Cheap Shirt"' in x and x.endswith(";1") for x in sl) and len(sl) == 2)
+check("vendor items for the basket listed in chat", any("From a vendor: 6 Coarse Thread" in l for l in chat(g)))
+g.Click(w.basketPanel.rows[1].remove)
+check("x removes one", len(L(g.CraftItOrBuyItDB.basket)) == 1 and g.FindButton("Basket (1)") is not None)
+saved = g.SaveVariables()
+done(g)
+lua, g = session(saved=saved)
+check("basket survives a reload", len(L(g.CraftItOrBuyItDB.basket)) == 1)
+g.RunSlash("/cibi")
+g.Click(g.FindButton("Basket (1)"))
+g.Click(g.FindButton("Clear"))
+check("Clear empties it", len(L(g.CraftItOrBuyItDB.basket)) == 0 and g.FindButton("Basket") is not None)
+done(g)
+
+# 19. Alts
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+saved = g.SaveVariables()
+done(g)
+lua, g = session(saved=saved, player="{ player = { name = 'Alt', realm = 'Earthwind' } }")
+g.RunSlash("/cibi")
+w = window(g)
+check("character button names you", g.FindButton("Character: Alt") is not None)
+g.Click(g.FindButton("Character: Alt"))
+btn = [b for b in L(w.charMenu.buttons) if b.who == "Weaver-Earthwind"]
+check("the picker lists the other character", len(btn) == 1)
+g.Click(btn[0])
+check("viewing the alt shows its recipes", g.ADDON_NS.viewKey == "Weaver-Earthwind" and "Brown Linen Vest" in row_names(g)
+      and g.FindButton("Viewing: Weaver") is not None)
+check("can-make counts only for yourself", g.ADDON_NS.EntryFor("Weaver-Earthwind", "Tailoring", 2385).canMake is None)
+g.Click(g.FindButton("Tailoring 75"))
+check("an alt's profession tab", g.CraftItOrBuyItDB.tab == "Tailoring" and len(row_names(g)) > 0)
+g.Click(g.FindButton("Viewing: Weaver"))
+me = [b for b in L(w.charMenu.buttons) if b.who == "Alt-Earthwind"]
+g.Click(me[0])
+check("back to yourself", g.ADDON_NS.viewKey is None and g.FindButton("Character: Alt") is not None)
+g.OpenTS(g.TAILORING)
+g.Click(row_by_name(g, "Brown Linen Vest"))
+check("'Also made by' names the other character", any("Also made by: Weaver" in t for t in visible_texts(g, "Also made by")))
+g.RunSlash("/cibi status")
+check("/cibi status counts other characters", any("Other characters with recipes: 1" in l for l in chat(g)))
+done(g)
+
+# 20. Shared favorites, Favorites only
+lua, g = session(after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi")
+g.Click(row_by_name(g, "Cheap Shirt"), "RightButton")
+g.Click(g.FindButton("Favorites only"))
+check("Favorites only", row_names(g) == ["Cheap Shirt"])
+g.Click(g.FindButton("Favorites only"))
+g.RunSlash("/cibi options")
+g.Click(g.FindButton("Same favorites on every character"))
+check("shared favorites start from this character's", g.CraftItOrBuyItDB.sharedFavorites is True
+      and g.CraftItOrBuyItDB.favorites["Tailoring/90005"] is True)
+saved = g.SaveVariables()
+done(g)
+lua, g = session(saved=saved, player="{ player = { name = 'Alt', realm = 'Earthwind' } }")
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi")
+check("another character sees the shared favorites", row_names(g)[0] == "Cheap Shirt")
+done(g)
+
+# 21. TSM fallback, rows and scale, junk new settings
+lua, g = session(setup="Auctionator = nil; AUCTIONATOR_SAVEDVARS = nil; TSM_API = { GetCustomPriceValue = "
+                       "function(s, item) return PRICES[tonumber(item:match('i:(%d+)'))] end }",
+                 after="Visit({ { 2320, 10, 1, -1 } })")
+g.OpenTS(g.TAILORING)
+check("TSM prices when Auctionator is missing", g.ADDON_NS.PriceSourceName() == "TSM" and g.Kind(2385) == "craft")
+g.RunSlash("/cibi")
+check("footer names TSM", any("Prices: TSM" in t for t in visible_texts(g, "Prices")))
+w = window(g)
+check("default 16 rows", w.numRows == 16 and w.GetHeight(w) == 190 + 16 * 22)
+g.CraftItOrBuyItDB.rows = 24
+g.Click(g.FindButton("Refresh"))
+check("more rows makes the window taller", w.numRows == 24 and len(L(w.rows)) >= 24 and w.GetHeight(w) == 190 + 24 * 22)
+g.RunSlash("/cibi options")
+done(g)
+lua, g = session(saved="CraftItOrBuyItDB = { rows = 99, scale = 5, mode = 'nope', sort = { profit = { key = 'zzz' } }, "
+                       "basket = { { who = 1 }, 'x' }, sharedFavorites = 'y' }")
+d = g.CraftItOrBuyItDB
+check("junk new settings repaired", 12 <= d.rows <= 30 and 0.7 <= d.scale <= 1.3 and d.mode == "compare"
+      and d.sort.profit.key == "profit" and len(L(d.basket)) == 0 and d.sharedFavorites is False)
+g.RunSlash("/cibi")
+g.Click(g.FindButton("Profit"))
+g.Click(g.FindButton("Leveling"))
 done(g)
 
 print()
