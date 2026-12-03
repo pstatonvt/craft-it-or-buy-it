@@ -67,7 +67,7 @@ local BOOLEANS = { "onlyCraftWins", "hideTrivial", "showCraftOnly", "nested", "u
     "supplyWarning", "showMinimap", "sortReverse" }
 local LIMITS = { staleDays = { 1, 7 } }
 local SORT_KEYS = { verdict = true, name = true, craft = true, buy = true }
-local MAX_REAGENTS, MAX_RECIPES, MAX_VENDOR = 12, 1500, 4000
+local MAX_REAGENTS, MAX_RECIPES, MAX_VENDOR, MAX_FAVORITES = 12, 1500, 4000, 500
 local DIFF_OK = { optimal = true, difficult = true, medium = true, easy = true, trivial = true }
 
 local db
@@ -131,7 +131,17 @@ local function SanitizeChars(chars)
                     end
                 end
             end
-            out[who] = { profs = profs }
+            -- Favorites: "Profession/recipeKey" -> true
+            local favorites, nf = {}, 0
+            if type(c.favorites) == "table" then
+                for k, v in pairs(c.favorites) do
+                    if type(k) == "string" and v == true and nf < MAX_FAVORITES then
+                        favorites[k:sub(1, 160)] = true
+                        nf = nf + 1
+                    end
+                end
+            end
+            out[who] = { profs = profs, favorites = favorites }
         end
     end
     return out
@@ -263,7 +273,7 @@ local function CharData()
     local key = PlayerKey()
     local c = db.chars[key]
     if not c then
-        c = { profs = {} }
+        c = { profs = {}, favorites = {} }
         db.chars[key] = c
     end
     return c
@@ -1016,11 +1026,39 @@ end
 -------------------------------------------------------------------------------
 -- Building the list
 -------------------------------------------------------------------------------
+-- A recipe's id in favorites and selection: "Tailoring/2385".
+local function EntryID(e)
+    return e.prof .. "/" .. tostring(e.key)
+end
+
+local function IsFavorite(e)
+    return CharData().favorites[EntryID(e)] == true
+end
+
+local function ToggleFavorite(e)
+    local favs, id = CharData().favorites, EntryID(e)
+    if favs[id] then
+        favs[id] = nil
+        return false
+    end
+    local n = 0
+    for _ in pairs(favs) do n = n + 1 end
+    if n >= MAX_FAVORITES then
+        Print("you already have " .. MAX_FAVORITES .. " favorites. Remove one first.")
+        return false
+    end
+    favs[id] = true
+    return true
+end
+
+-- Favorites skip the list filters (so they never disappear); search and tabs still apply.
 local function Passes(e, search)
     local k = e.kind
-    if k == "craftonly" and not db.showCraftOnly then return false end
-    if db.onlyCraftWins and k ~= "craft" and k ~= "notonah" then return false end
-    if db.hideTrivial and e.recipe.diff == "trivial" then return false end
+    if not e.fav then
+        if k == "craftonly" and not db.showCraftOnly then return false end
+        if db.onlyCraftWins and k ~= "craft" and k ~= "notonah" then return false end
+        if db.hideTrivial and e.recipe.diff == "trivial" then return false end
+    end
     if search ~= "" then
         local name = (e.recipe.item and ItemName(e.recipe.item, e.recipe.name) or e.recipe.name):lower()
         if not name:find(search, 1, true) and not e.recipe.name:lower():find(search, 1, true) then return false end
@@ -1060,13 +1098,15 @@ local SORTERS = {
 -- Every recipe of `tab` ("All" or a profession), evaluated, filtered and sorted.
 local function BuildRows(tab, search)
     local c = NewContext()
+    local char = CharData()
     local rows, total = {}, 0
-    for pname, p in pairs(CharData().profs) do
+    for pname, p in pairs(char.profs) do
         if tab == "All" or tab == pname then
             for key, r in pairs(p.recipes) do
                 total = total + 1
                 local e = Evaluate(r, c)
                 e.prof, e.key = pname, key
+                e.fav = char.favorites[EntryID(e)] == true
                 if Passes(e, search or "") then
                     e.sortName = DisplayName(e):lower()
                     rows[#rows + 1] = e
@@ -1074,12 +1114,14 @@ local function BuildRows(tab, search)
             end
         end
     end
+    -- Favorites always first, whatever the sort (and its direction); then the chosen sort.
     local sorter = SORTERS[db.sortKey] or SORTERS.verdict
-    if db.sortReverse then
-        table.sort(rows, function(a, b) return sorter(b, a) end)
-    else
-        table.sort(rows, sorter)
-    end
+    local reverse = db.sortReverse
+    table.sort(rows, function(a, b)
+        if a.fav ~= b.fav then return a.fav end
+        if reverse then return sorter(b, a) end
+        return sorter(a, b)
+    end)
     return rows, total, c
 end
 
@@ -1455,6 +1497,37 @@ local MAX_DETAIL_LINES = 10
 local mainWindow, options
 local RefreshOptions, UpdateMinimapButton, OpenOptions
 
+local STAR_TEXTURE = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
+local STAR_TIP = "Favorite: always listed at the top, even when a filter would hide it.\n" ..
+    "Right-clicking a recipe does the same."
+
+-- A star button: gold when on, a faint grey outline of itself when off.
+local function CreateStar(parent, size, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(size, size)
+    b.tex = b:CreateTexture(nil, "ARTWORK")
+    b.tex:SetAllPoints(b)
+    b.tex:SetTexture(STAR_TEXTURE)
+    function b:SetOn(on)
+        self.on = on and true or false
+        if self.tex.SetDesaturated then self.tex:SetDesaturated(not self.on) end
+        self.tex:SetAlpha(self.on and 1 or (self.hover and 0.6 or 0.18))
+    end
+    b:SetScript("OnClick", function(self) onClick(self) end)
+    b:SetScript("OnEnter", function(self)
+        self.hover = true
+        self:SetOn(self.on)
+        ShowTooltip(self, (self.on and "Remove from favorites.\n\n" or "Add to favorites.\n\n") .. STAR_TIP)
+    end)
+    b:SetScript("OnLeave", function(self)
+        self.hover = false
+        self:SetOn(self.on)
+        GameTooltip:Hide()
+    end)
+    b:SetOn(false)
+    return b
+end
+
 local function CreateRow(f, i)
     local r = CreateFrame("Button", nil, f)
     r:SetHeight(ROW_H - 2)
@@ -1466,12 +1539,16 @@ local function CreateRow(f, i)
     r.diff:SetPoint("TOPLEFT", r, "TOPLEFT", 1, -1)
     r.diff:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 1, 1)
     r.diff:SetWidth(3)
+    r.star = CreateStar(r, 14, function()
+        if r.entry then f:ToggleFavorite(r.entry) end
+    end)
+    r.star:SetPoint("LEFT", r, "LEFT", 7, 0)
     r.icon = r:CreateTexture(nil, "ARTWORK")
     r.icon:SetSize(16, 16)
-    r.icon:SetPoint("LEFT", r, "LEFT", 7, 0)
+    r.icon:SetPoint("LEFT", r, "LEFT", 25, 0)
     r.name = CreateText(r, 11, TEXT_MAIN)
     r.name:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
-    r.name:SetWidth(158)
+    r.name:SetWidth(140)
     r.name:SetWordWrap(false)
     r.craft = CreateText(r, 11, TEXT_MAIN, "RIGHT")
     r.craft:SetPoint("RIGHT", r, "LEFT", 274, 0)
@@ -1491,13 +1568,17 @@ local function CreateRow(f, i)
         SetTexColor(self.border, self.selected and ACCENT or PANEL_BORDER)
         GameTooltip:Hide()
     end)
-    r:SetScript("OnClick", function(self)
+    r:SetScript("OnClick", function(self, button)
         if not self.entry then return end
+        if button == "RightButton" then
+            f:ToggleFavorite(self.entry)
+            return
+        end
         if ShiftDown() then
             InsertLink(self.entry.recipe.item)
             return
         end
-        f.selected = self.entry.prof .. "\001" .. tostring(self.entry.key)
+        f.selected = EntryID(self.entry)
         f.amount = 1
         f:Draw()
     end)
@@ -1571,9 +1652,13 @@ local function CreateDetail(f)
     end)
     iconBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     iconBtn:SetScript("OnClick", function() if d.entry and ShiftDown() then InsertLink(d.entry.recipe.item) end end)
+    d.star = CreateStar(d, 18, function()
+        if d.entry then f:ToggleFavorite(d.entry) end
+    end)
+    d.star:SetPoint("TOPRIGHT", d, "TOPRIGHT", -10, -10)
     d.title = CreateText(d, 13, TEXT_MAIN)
     d.title:SetPoint("TOPLEFT", d.icon, "TOPRIGHT", 8, -1)
-    d.title:SetPoint("RIGHT", d, "RIGHT", -10, 0)
+    d.title:SetPoint("RIGHT", d.star, "LEFT", -6, 0)
     d.title:SetWordWrap(false)
     d.sub = CreateText(d, 10, TEXT_DIM)
     d.sub:SetPoint("BOTTOMLEFT", d.icon, "BOTTOMRIGHT", 8, 1)
@@ -1634,6 +1719,7 @@ local function CreateDetail(f)
         self.empty:SetShown(not showing)
         for _, w in ipairs(self.amountWidgets) do w:SetShown(showing) end
         self.icon:SetShown(showing)
+        self.star:SetShown(showing)
         self.title:SetShown(showing)
         self.sub:SetShown(showing)
         self.summary:SetShown(showing)
@@ -1644,6 +1730,7 @@ local function CreateDetail(f)
             return
         end
         local r = e.recipe
+        self.star:SetOn(e.fav)
         self.icon:SetTexture(r.item and ItemIcon(r.item) or QUESTION_ICON)
         self.title:SetText(r.item and ColoredName(r.item, r.name) or r.name)
         local sub = e.prof .. "  ·  " .. MadeText(r)
@@ -1804,8 +1891,8 @@ local function CreateScrollBar(f, onScroll)
 end
 
 local COLUMNS = {
-    { key = "name", label = "Item", x = 26, w = 150, justify = "LEFT",
-        tip = "Sort by name." },
+    { key = "name", label = "Item", x = 47, w = 130, justify = "LEFT",
+        tip = "Sort by name.\nFavorites (gold star) always stay at the top." },
     { key = "craft", label = "Craft (each)", x = 188, w = 86, justify = "RIGHT",
         tip = "What one costs to make: ingredients at the cheapest price you can get them,\ndivided by how many one craft makes." },
     { key = "buy", label = "Buy (each)", x = 278, w = 86, justify = "RIGHT",
@@ -1929,9 +2016,15 @@ local function CreateMainWindow()
     local function SelectedEntry()
         if not f.selected then return nil end
         for _, e in ipairs(f.rowsData) do
-            if e.prof .. "\001" .. tostring(e.key) == f.selected then return e end
+            if EntryID(e) == f.selected then return e end
         end
         return nil
+    end
+
+    -- Star or unstar a recipe, then rebuild so it moves to (or out of) the top.
+    function f:ToggleFavorite(e)
+        ToggleFavorite(e)
+        Safe(self.Refresh, self)
     end
 
     -- Draw what's already built (scrolling, selection) without recomputing prices.
@@ -1961,7 +2054,8 @@ local function CreateMainWindow()
                 else buy = C_DIM .. "none|r" end
                 row.buy:SetText(buy)
                 row.verdict:SetText(VerdictShort(e))
-                row.selected = (e.prof .. "\001" .. tostring(e.key)) == self.selected
+                row.star:SetOn(e.fav)
+                row.selected = EntryID(e) == self.selected
                 SetTexColor(row.border, row.selected and ACCENT or PANEL_BORDER)
                 SetTexColor(row.bg, row.selected and HEADER_BG or ROW_BG)
                 row:Show()
@@ -2223,17 +2317,23 @@ local function PositionMinimapButton()
     minimapButton:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
 end
 
--- The best few recipes to craft right now, for the minimap tooltip and /cibi list.
-local function TopCrafts(n)
+-- The best few recipes to craft right now (for the minimap tooltip and /cibi list), and up to
+-- `nFav` favorites.
+local function TopCrafts(n, nFav)
     local rows = BuildRows("All", "")
-    local out = {}
+    local crafts, favs = {}, {}
     for _, e in ipairs(rows) do
-        if e.kind == "craft" then
-            out[#out + 1] = e
-            if #out >= n then break end
-        end
+        if e.fav and #favs < (nFav or 0) then favs[#favs + 1] = e end
+        if e.kind == "craft" then crafts[#crafts + 1] = e end
     end
-    return out
+    -- Biggest saving first, whatever order the window is sorted in.
+    table.sort(crafts, function(a, b)
+        if a.savings ~= b.savings then return a.savings > b.savings end
+        return a.sortName < b.sortName
+    end)
+    local out = {}
+    for i = 1, math.min(n, #crafts) do out[i] = crafts[i] end
+    return out, favs
 end
 
 local function CreateMinimapButton()
@@ -2277,13 +2377,25 @@ local function CreateMinimapButton()
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine(ADDON_TITLE, ACCENT[1], ACCENT[2], ACCENT[3])
-        local ok, top = pcall(TopCrafts, 3)
+        local ok, top, favs = pcall(TopCrafts, 3, 6)
+        if ok then
+            -- Don't list a favorite twice.
+            local rest = {}
+            for _, e in ipairs(top) do if not e.fav then rest[#rest + 1] = e end end
+            top = rest
+        end
+        if ok and #favs > 0 then
+            GameTooltip:AddLine("Favorites:", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+            for _, e in ipairs(favs) do
+                GameTooltip:AddDoubleLine(DisplayName(e), VerdictShort(e), 1, 1, 1, 1, 1, 1)
+            end
+        end
         if ok and #top > 0 then
             GameTooltip:AddLine("Best to craft right now:", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
             for _, e in ipairs(top) do
                 GameTooltip:AddDoubleLine(DisplayName(e), "+" .. Money(e.savings, true), 1, 1, 1, 1, 1, 1)
             end
-        elseif ok then
+        elseif ok and #favs == 0 then
             GameTooltip:AddLine("Nothing is cheaper to craft yet.", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
         end
         GameTooltip:AddLine(" ")

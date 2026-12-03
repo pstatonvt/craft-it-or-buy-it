@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cffff7d0aCraft It or Buy It|r
 ## Notes: For every recipe you know, compares buying the ingredients and crafting it with buying the finished item, using Auctionator's prices. Type /cibi.
-## Version: 0.1.0
+## Version: 0.2.0
 ## Author: pstatonvt
 ## IconTexture: Interface\AddOns\CraftItOrBuyIt\media\icon
 ## SavedVariables: CraftItOrBuyItDB

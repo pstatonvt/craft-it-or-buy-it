@@ -22,6 +22,9 @@ It uses the prices Auctionator has already scanned. Made for WoW Forever.
   from, warnings for old prices and thin supply, and an **Auctionator shopping list** for
   any amount. Ingredients you'd rather craft are broken down into theirs, vendor items are
   listed separately, and what you already have is subtracted.
+- **Favorites.** Star the recipes you make often and they're always listed at the very
+  top, whatever the sort, and even when a filter would hide them. Each character has
+  its own favorites, and the minimap button's tooltip shows their current verdicts.
 - Search, "Crafting wins only", "Hide grey", a minimap button, and an options page.
 
 ## Usage
@@ -31,6 +34,7 @@ It uses the prices Auctionator has already scanned. Made for WoW Forever.
 - `/cibi options`, `/cibi status`, `/cibi minimap`, `/cibi reset`,
   `/cibi forget <profession|all>`, `/cibi help`.
 - Click a recipe for its details. Shift-click a recipe or ingredient to link it in chat.
+- Click the star on a recipe (or right-click the recipe) to make it a favorite.
 - Minimap button: left-click opens the window, right-click opens options, drag to move it.
 
 Options: price ingredients you can craft at the cheaper of crafting or buying them (on by
