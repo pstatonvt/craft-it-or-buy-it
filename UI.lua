@@ -716,7 +716,11 @@ local function CreateDetail(f)
                 names[#names + 1] = (o.who == ns.PlayerKey() and "you" or ns.ShortName(o.who)) ..
                     (o.rank and (" (" .. o.rank .. ")") or "")
             end
-            notes[#notes + 1] = "Also made by: " .. table.concat(names, ", ")
+            notes[#notes + 1] = (e.any and "Made by: " or "Also made by: ") .. table.concat(names, ", ")
+        end
+        if e.any then
+            notes[#notes + 1] = "For a crafter with " .. e.prof .. ((r.skill or 0) > 0 and (" " .. r.skill) or "") ..
+                ". Postage and tips aren't counted."
         end
         if not self_ then notes[#notes + 1] = "\"You have\" counts are this character's bags." end
         if stale then notes[#notes + 1] = C_WARN .. "*|r price last seen " .. db.staleDays .. "+ days ago" end
@@ -739,11 +743,11 @@ local function CreateDetail(f)
         local name = ns.DisplayName(e)
         if r.item and (e.kind == "buy" or e.kind == "even") then
             self.shop.tooltip = "Make an Auctionator shopping list called \"" .. ns.SHOPPING_LIST_NAME .. "\" with " ..
-                amount .. " " .. name .. ", minus what you already have.\nIt replaces the list from last time."
+                amount .. " " .. name .. ", minus what's in your bags.\nIt replaces the list from last time."
         else
             self.shop.tooltip = "Make an Auctionator shopping list called \"" .. ns.SHOPPING_LIST_NAME ..
                 "\" with the ingredients for " .. amount .. " " .. name ..
-                ", minus what you already have.\nIngredients that are cheaper to craft are broken down into theirs." ..
+                ", minus what's in your bags.\nIngredients that are cheaper to craft are broken down into theirs." ..
                 "\nIt replaces the list from last time."
         end
         if not api then self.shop.tooltip = "Needs Auctionator." end
@@ -828,6 +832,7 @@ local function CreateCharacterMenu(f, anchor)
     p.buttons = {}
     function p:Refresh()
         local list = ns.CharacterList()
+        list[#list + 1] = ns.ANY
         for i, who in ipairs(list) do
             local b = self.buttons[i]
             if not b then
@@ -845,8 +850,12 @@ local function CreateCharacterMenu(f, anchor)
                 self.buttons[i] = b
             end
             local n = 0
-            for _, prof in pairs(ns.CharData(who).profs) do
-                for _ in pairs(prof.recipes) do n = n + 1 end
+            if who == ns.ANY then
+                n = ns.CatalogCount()
+            else
+                for _, prof in pairs(ns.CharData(who).profs) do
+                    for _ in pairs(prof.recipes) do n = n + 1 end
+                end
             end
             b.who = who
             b.label:SetText(ns.ShortName(who) .. (who == ns.PlayerKey() and (C_DIM .. "  (you)|r") or "") ..
@@ -897,8 +906,8 @@ local function CreateBasketPanel(f, anchor)
     p.more = CreateText(p, 10, TEXT_DIM)
     p.shop = CreateFlatButton(p, "Shopping list", 110, 22)
     p.shop:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 10, 10)
-    p.shop.tooltip = "One Auctionator shopping list for everything in the basket, minus what you already have.\n" ..
-        "Vendor ingredients are listed in chat. The basket is kept until you clear it."
+    p.shop.tooltip = "One Auctionator shopping list for everything in the basket, minus what's in your bags.\n" ..
+        "Vendor ingredients (like vials) are included; chat says which a vendor sells for less.\nThe basket is kept until you clear it."
     p.shop:SetScript("OnClick", function() Safe(ns.ShopBasket) end)
     p.clear = CreateFlatButton(p, "Clear", 70, 22)
     p.clear:SetPoint("LEFT", p.shop, "RIGHT", 8, 0)
@@ -914,7 +923,7 @@ local function CreateBasketPanel(f, anchor)
         for i, r in ipairs(self.rows) do
             local it = items[i]
             if i <= shown and it then
-                r.index = i
+                r.index = it.index
                 local who = it.who ~= ns.PlayerKey() and (C_DIM .. "  (" .. ns.ShortName(it.who) .. ")|r") or ""
                 r.text:SetText(it.amount .. "x " .. ns.DisplayName(it.e) .. who)
                 r:Show()
@@ -974,6 +983,12 @@ local function CreateMainWindow()
         return b
     end
 
+    -- After your own tabs: the way to recipes you don't have.
+    f.anyButton = CreateFlatButton(f, "+ Any crafter", 96, 22)
+    f.anyButton.tooltip = "Recipes for every profession, including ones you don't have:\n" ..
+        "is it cheaper to have a guildie craft it, or to buy it?"
+    f.anyButton:SetScript("OnClick", function() ns.OpenAnyCrafter() end)
+
     -- Filters. The first one depends on the mode.
     f.searchBox = CreateSearchBox(f)
     f.searchBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -72)
@@ -1003,8 +1018,9 @@ local function CreateMainWindow()
         local spec = FIRST_FILTER[db.mode]
         first:SetLabel(spec[1])
         first.tooltip = spec[3]
-        f.filters[2]:SetUsable(db.mode ~= "level")
-        f.filters[2].tooltip = db.mode == "level" and "Leveling never shows grey recipes." or
+        f.filters[2]:SetUsable(db.mode ~= "level" and ns.ViewKey() ~= ns.ANY)
+        f.filters[2].tooltip = db.mode == "level" and "Leveling never shows grey recipes."
+            or ns.ViewKey() == ns.ANY and "Only for your own recipes: colors depend on the crafter's skill." or
             "Hide recipes too easy to give you skill points."
         f.filters[3]:SetUsable(db.mode == "compare")
         f.filters[3].tooltip = db.mode == "compare" and
@@ -1084,7 +1100,8 @@ local function CreateMainWindow()
     refresh:SetScript("OnClick", function() Safe(f.Refresh, f) end)
     f.charButton = CreateFlatButton(f, "", 130, 22)
     f.charButton:SetPoint("LEFT", refresh, "RIGHT", 6, 0)
-    f.charButton.tooltip = "Show another character's recipes (any character you've opened profession windows on).\n" ..
+    f.charButton.tooltip = "Show another character's recipes (any character you've opened profession windows on),\n" ..
+        "or \"Any crafter\" for every profession.\n" ..
         "Prices are the same; \"you have\" counts are this character's bags."
     f.charMenu = CreateCharacterMenu(f, f.charButton)
     f.charButton:SetScript("OnClick", function()
@@ -1213,13 +1230,20 @@ local function CreateMainWindow()
         ns.DetectProfessions()
         local who = ns.ViewKey()
         local viewingSelf = who == ns.PlayerKey()
+        local viewingAny = who == ns.ANY
         local tabs = ns.ProfessionTabs(who)
         for mode, b in pairs(self.modeButtons) do b:SetActive(db.mode == mode) end
 
         -- Tabs: All + each profession; unread ones are dimmed.
-        local valid = { All = true }
+        -- "Any crafter" has no All tab: that would be some 2,000 recipes at once.
+        local valid = { All = not viewingAny }
         for _, t in ipairs(tabs) do valid[t.name] = true end
-        if not valid[db.tab] then db.tab = "All" end
+        if viewingAny then
+            if not valid[db.tab] then db.tab = self.anyTab or (tabs[1] and tabs[1].name) or "All" end
+            self.anyTab = db.tab
+        elseif not valid[db.tab] then
+            db.tab = "All"
+        end
         local x = 12
         local all = TabButton(1)
         all.tabName = "All"
@@ -1229,15 +1253,15 @@ local function CreateMainWindow()
         all:SetPoint("TOPLEFT", self, "TOPLEFT", x, -42)
         all:SetActive(db.tab == "All")
         all.tooltip = "Every profession together."
-        all:Show()
-        x = x + 50 + 6
+        all:SetShown(not viewingAny)
+        if not viewingAny then x = x + 50 + 6 end
         local tabInfo
         for i, t in ipairs(tabs) do
             local b = TabButton(i + 1)
             b.tabName = t.name
             local rank = t.rank and (C_DIM .. " " .. t.rank .. "|r") or ""
             b.label:SetText((t.scanned and t.name or (C_DIM .. t.name .. "|r")) .. rank)
-            local w = math.max(70, math.ceil(b.label:GetStringWidth()) + 20)
+            local w = math.max(viewingAny and 56 or 70, math.ceil(b.label:GetStringWidth()) + (viewingAny and 16 or 20))
             b:SetWidth(w)
             b:ClearAllPoints()
             b:SetPoint("TOPLEFT", self, "TOPLEFT", x, -42)
@@ -1249,6 +1273,9 @@ local function CreateMainWindow()
             if t.name == db.tab then tabInfo = t end
         end
         for i = #tabs + 2, #self.tabs do self.tabs[i]:Hide() end
+        self.anyButton:ClearAllPoints()
+        self.anyButton:SetPoint("TOPLEFT", self, "TOPLEFT", x, -42)
+        self.anyButton:SetShown(not viewingAny)
 
         LayoutFilters()
         for i, h in ipairs(self.headers) do
@@ -1262,6 +1289,15 @@ local function CreateMainWindow()
         end
 
         ns.waitingForItems = false
+        if viewingAny then
+            local unread = ns.LoadCatalog(db.tab)
+            self.anyRetries = self.anyRetries or {}
+            local tries = self.anyRetries[db.tab] or 0
+            if unread > 0 and tries < 3 then -- the client may still be loading them
+                self.anyRetries[db.tab] = tries + 1
+                ns.QueueWindowRefresh(1.5)
+            end
+        end
         local rows, total = ns.BuildRows(db.tab, self.search, db.mode, who, self.force)
         self.rowsData = rows
 
@@ -1278,9 +1314,13 @@ local function CreateMainWindow()
 
         -- Empty states
         local empty
-        if #tabs == 0 then
+        if viewingAny and db.mode == "level" then
+            empty = "Leveling is for your own recipes.\n\nUse Craft vs Buy or Profit here, or pick a character below."
+        elseif viewingAny and total == 0 then
+            empty = "The game hasn't given the ingredients for these recipes. Click Refresh in a moment."
+        elseif #tabs == 0 then
             empty = "No crafting professions found on this character.\n\n" ..
-                "Learn one from a trainer, or open a profession window you already have."
+                "Learn one from a trainer, or click \"+ Any crafter\" to see what others could make for you."
         elseif db.tab ~= "All" and tabInfo and not tabInfo.scanned then
             empty = "Open your " .. ns.OpenHint(db.tab) .. " window once so " .. ADDON_TITLE ..
                 " can read your recipes.\nIt remembers them after that."
@@ -1322,7 +1362,7 @@ local function CreateMainWindow()
             parts[#parts + 1] = C_WARN .. table.concat(partial, ", ") ..
                 ": some recipes were hidden by a collapsed category or filter; reopen it with everything shown.|r"
         end
-        if db.mode == "level" then parts[#parts + 1] = "colors as of the last time you opened each window" end
+        if db.mode == "level" and not viewingAny then parts[#parts + 1] = "colors as of the last time you opened each window" end
         parts[#parts + 1] = #rows .. " of " .. total .. " recipes"
         self.status:SetText(table.concat(parts, "   ·   "))
         self.statusFull = (table.concat(parts, "\n"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
@@ -1372,6 +1412,20 @@ function ns.OpenForRecipe(prof, key)
     if f:IsShown() then Safe(f.Refresh, f) else f:Show() end
 end
 
+-- Open the window on "Any crafter", on `text`'s profession when it names one.
+function ns.OpenAnyCrafter(text)
+    if not mainWindow then mainWindow = CreateMainWindow() end
+    local f = mainWindow
+    local prof = ns.CatalogProfession(text)
+    if text and text ~= "" and not prof then
+        Print("no crafting profession starts with \"" .. text .. "\".")
+    end
+    ns.viewKey = ns.ANY
+    if prof then db.tab = prof end
+    f.selected, f.force, f.offset = nil, nil, 0
+    if f:IsShown() then Safe(f.Refresh, f) else f:Show() end
+end
+
 function ns.ResetPositions()
     db.windowPosition, db.optionsPosition = nil, nil
     if mainWindow then ApplyFramePosition(mainWindow, "windowPosition", "CENTER", 0, 40) end
@@ -1406,7 +1460,7 @@ local function CreateOptions()
         "Ingredients already in your bags cost nothing.\n" ..
         "Off (default): they're priced like anything else, because using them means not selling them.")
     DbCheck("Count my bank", "countBank", 16, -86,
-        "Include your bank when counting what you have\n(for \"What I have is free\", \"enough for\" and shopping lists).")
+        "Include your bank when counting what you have\n(for \"What I have is free\" and \"enough for\").\nShopping lists only count your bags,\nand chat names anything on the list that's in your bank.")
     DbCheck("Warn when supply is thin", "supplyWarning", 240, -86,
         "The price is the cheapest single listing. When the last scan saw fewer than\n" ..
         "the amount you'd buy, the recipe says so: buying them all may cost more.")
@@ -1425,6 +1479,9 @@ local function CreateOptions()
         "Hovering an item you (or an alt) can craft adds a line: its crafting cost, its price, and which is cheaper.")
     DbCheck("Also in combat", "tooltipInCombat", 240, -178,
         "Off: the tooltip line is left out while you're in combat.")
+    DbCheck("Also for other crafters", "tooltipAny", 240, -200,
+        "Adds the line to items none of your characters can craft too:\n" ..
+        "what the ingredients cost if you have someone else make it.")
     DbCheck("Button on profession windows", "profButton", 16, -200,
         "A \"Craft or Buy?\" button next to the profession window's close button.\n" ..
         "It opens this window on the recipe you have selected there.",
@@ -1455,7 +1512,7 @@ local function CreateOptions()
 
     local win = CreateFlatButton(f, "Main window", 100, 22)
     win:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -372)
-    win.tooltip = "Every recipe you know: craft against buy, profit, leveling (/cibi)."
+    win.tooltip = "Every recipe you know (or anyone could make): craft against buy, profit, leveling (/cibi)."
     win:SetScript("OnClick", ShowWindow)
     local status = CreateFlatButton(f, "Status", 80, 22)
     status:SetPoint("LEFT", win, "RIGHT", 8, 0)
@@ -1501,7 +1558,7 @@ function ns.RegisterSettingsPage()
     title:SetText(ADDON_TITLE)
     local desc = CreateText(panel, 12, TEXT_MAIN)
     desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
-    desc:SetText("For every recipe you know: is it cheaper to craft it or to buy it, what sells for a profit,\n" ..
+    desc:SetText("For every recipe you know, or a guildie could make: is it cheaper to craft it or to buy it, what sells for a profit,\n" ..
         "and the cheapest way to level, using the auction house prices Auctionator has scanned.\n\n" ..
         "Open each profession window once so it can read your recipes. Type /cibi to open it.")
     local function CloseSettings()
@@ -1646,7 +1703,9 @@ local function AddTooltipLine(tt, id)
     if e.kind ~= "craftonly" then
         left = left .. C_DIM .. "  ·  buy|r " .. (e.buyUnit and Money(e.buyUnit, true) or (C_DIM .. "none|r"))
     end
-    if e.who ~= ns.PlayerKey() then left = left .. C_DIM .. "  (" .. ns.ShortName(e.who) .. ")|r" end
+    if e.who ~= ns.PlayerKey() then
+        left = left .. C_DIM .. "  (" .. (e.who == ns.ANY and e.prof or ns.ShortName(e.who)) .. ")|r"
+    end
     tt:AddDoubleLine(left, ns.VerdictShort(e), 1, 1, 1, 1, 1, 1)
     if tt.IsShown and tt:IsShown() then tt:Show() end -- resize to fit
 end

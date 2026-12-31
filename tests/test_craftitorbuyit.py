@@ -357,7 +357,7 @@ g.Click(g.FindButton("All"))
 done(g)
 
 # 7. Detail pane and shopping lists
-lua, g = session(setup="OWN[2589] = { 2 }", after="Visit({ { 2320, 10, 1, -1 } })")
+lua, g = session(setup="OWN[2589] = { 2 }; OWN[2320] = { 0, 5 }", after="Visit({ { 2320, 10, 1, -1 } })")
 g.OpenTS(g.TAILORING)
 g.RunSlash("/cibi")
 w = window(g)
@@ -374,10 +374,15 @@ check("amount stepper", strip(d.amountText._text) == "3")
 g.Click(d.shop)
 s = g.SHOPPING
 strings = L(s.strings) if s else []
-check("shopping list breaks the bolt into linen, minus the 2 you have (3 vests -> 6 linen - 2)",
-      s is not None and s.name == "Craft It or Buy It" and strings == ['"Linen Cloth";;;;;;;;;;;;;;4'])
-check("vendor thread named in chat, not put on the AH list",
-      any("From a vendor: 3 Coarse Thread" in l for l in chat(g)))
+check("shopping list breaks the bolt into linen, minus the 2 you have (3 vests -> 6 linen - 2), plus vendor thread",
+      s is not None and s.name == "Craft It or Buy It"
+      and strings == ['"Linen Cloth";;;;;;;;;;;;;;4', '"Coarse Thread";;;;;;;;;;;;;;3'])
+check("shopping list ignores the 5 thread in the bank (Count my bank is on)",
+      g.CraftItOrBuyItDB.countBank == True and '"Coarse Thread";;;;;;;;;;;;;;3' in strings)
+check("chat names the thread waiting in the bank",
+      any("in your bank" in l and "5 Coarse Thread" in l for l in chat(g)))
+check("vendor thread also named in chat as cheaper from a vendor",
+      any("Cheaper from a vendor: 3 Coarse Thread" in l for l in chat(g)))
 shirt_row = [r for r in L(w.rows) if r.entry is not None and r.entry.recipe.name == "Cheap Shirt"][0]
 g.Click(shirt_row)
 g.Click(d.shop)
@@ -704,8 +709,9 @@ check("basket panel lists them", w.basketPanel.IsShown(w.basketPanel)
 g.Click(w.basketPanel.shop)
 sl = [str(x) for x in L(g.SHOPPING.strings)] if g.SHOPPING else []
 check("one shopping list for the whole basket", any('"Linen Cloth"' in x and x.endswith(";12") for x in sl)
-      and any('"Cheap Shirt"' in x and x.endswith(";1") for x in sl) and len(sl) == 2)
-check("vendor items for the basket listed in chat", any("From a vendor: 6 Coarse Thread" in l for l in chat(g)))
+      and any('"Cheap Shirt"' in x and x.endswith(";1") for x in sl)
+      and any('"Coarse Thread"' in x and x.endswith(";6") for x in sl) and len(sl) == 3)
+check("vendor items for the basket named in chat", any("Cheaper from a vendor: 6 Coarse Thread" in l for l in chat(g)))
 g.Click(w.basketPanel.rows[1].remove)
 check("x removes one", len(L(g.CraftItOrBuyItDB.basket)) == 1 and g.FindButton("Basket (1)") is not None)
 saved = g.SaveVariables()
@@ -790,6 +796,123 @@ check("junk new settings repaired", 12 <= d.rows <= 30 and 0.7 <= d.scale <= 1.3
 g.RunSlash("/cibi")
 g.Click(g.FindButton("Profit"))
 g.Click(g.FindButton("Leveling"))
+done(g)
+
+# 22. Any crafter: recipes for professions nobody on the account has. Real recipe IDs from
+# Recipes.lua; the fake client describes a few of them, as the real one does for any recipe.
+ANY = """
+for id, n in pairs({ [2454] = "Elixir of Lion's Strength", [2449] = "Earthroot", [765] = "Silverleaf", [3371] = "Empty Vial",
+    [2862] = "Rough Sharpening Stone", [2835] = "Rough Stone", [2851] = "Copper Chain Belt", [4365] = "Coarse Dynamite" }) do
+    ITEMDB[id] = { n, 1, 0 }
+end
+PRICES[2454] = 500; PRICES[2449] = 20; PRICES[765] = 10; PRICES[2851] = 100
+PRICES[2862] = 12; PRICES[2835] = 10; PRICES[4365] = 40
+VENDOR_AN[3371] = 4
+SCHEM = {
+    [2329] = { "Elixir of Lion's Strength", 2454, { { 2449, 1 }, { 765, 1 }, { 3371, 1 } } },
+    [2660] = { "Rough Sharpening Stone", 2862, { { 2835, 1 } } },
+    [2661] = { "Copper Chain Belt", 2851, { { 2840, 6 } } },
+    [2657] = { "Smelt Copper", 2840, { { 2770, 1 } } },
+    [7418] = { "Enchant Bracer - Minor Health", nil, { { 10940, 1 } } },
+    [2963] = { "Bolt of Linen Cloth", 2996, { { 2589, 2 } } },
+}
+C_TradeSkillUI = { GetRecipeSchematic = function(id)
+    local s = SCHEM[id]
+    if not s then return nil end
+    local slots = {}
+    for i, g in ipairs(s[3]) do slots[i] = { quantityRequired = g[2], reagentType = 1, reagents = { { itemID = g[1] } } } end
+    return { name = s[1], outputItemID = s[2], quantityMin = 1, quantityMax = 1, reagentSlotSchematics = slots }
+end }
+"""
+lua, g = session(setup=ANY)
+ns = g.ADDON_NS
+check("recipe list covers the nine crafting professions", 1900 < ns.CatalogCount() < 2200
+      and len(list(ns.CatalogData().profs.keys())) == 9)
+g.RunSlash("/cibi")
+w = window(g)
+g.Click(g.FindButton("+ Any crafter"))
+check("a tab for every profession, no All tab", all(g.FindButton(n) is not None for n in
+      ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid", "Leatherworking", "Mining", "Tailoring"])
+      and g.FindButton("All") is None and g.FindButton("+ Any crafter") is None)
+tabs = [b for b in L(w.tabs) if b.IsShown(b)]
+check("the tabs fit in the window", sum(b.GetWidth(b) + 6 for b in tabs) + 12 <= w.GetWidth(w))
+g.FlushTimers()
+check("starts on Alchemy and lists what the client describes", g.CraftItOrBuyItDB.tab == "Alchemy"
+      and row_names(g) == ["Elixir of Lion's Strength"])
+e = ns.EntryFor(ns.ANY, "Alchemy", 2329)
+check("elixir you can't make: 34c of materials vs 5s -> craft", e.kind == "craft" and e.craftUnit == 34 and e.savings == 466)
+g.Click(row_by_name(g, "Elixir of Lion's Strength"))
+check("details name the skill the crafter needs", any("For a crafter with Alchemy 15" in t for t in visible_texts(g, "For a crafter")))
+check("no skill-up line for someone else's recipe", "Skill%-up" not in w.detail.summary._text and "Skill-up" not in w.detail.summary._text)
+g.Click(w.detail.shop)
+sl = [str(x) for x in L(g.SHOPPING.strings)] if g.SHOPPING else []
+check("shopping list of materials to send", len(sl) == 3 and any("Earthroot" in x for x in sl))
+g.Click(g.FindButton("Add to basket"))
+g.Click(row_by_name(g, "Elixir of Lion's Strength"), "RightButton")
+g.Click(g.FindButton("Leveling"))
+check("leveling explains it's for your own recipes", any("Leveling is for your own" in t for t in visible_texts(g, "Leveling is")))
+g.Click(g.FindButton("Profit"))
+check("profit works for any crafter", row_names(g) == ["Elixir of Lion's Strength"])
+g.Click(g.FindButton("Craft vs Buy"))
+e = ns.EntryFor(ns.ANY, "Blacksmithing", 2661)
+check("ingredients another stranger could make are priced to buy (6 bars, 30c)", e.craftUnit == 180 and e.kind == "buy")
+check("a recipe the client can't describe yet is left out", ns.CatalogRecipe("Engineering", 3931) is None)
+lua.execute("SCHEM[3931] = { 'Coarse Dynamite', 4365, { { 2835, 2 } } }")
+check("a recipe the client describes later is picked up", ns.CatalogRecipe("Engineering", 3931).item == 4365)
+g.Click(g.FindButton("Enchanting"))
+check("enchants hidden until Show craft-only", row_names(g) == [])
+g.Click(g.FindButton("Show craft-only"))
+check("...then show their material cost", row_names(g) == ["Enchant Bracer - Minor Health"])
+g.Click(g.FindButton("Show craft-only"))
+g.OpenTS(g.SMELTING)
+e = ns.EntryFor(ns.ANY, "Blacksmithing", 2661)
+check("...but at your own crafting cost when you can make them (6 ore, 10c)", e.craftUnit == 60 and e.kind == "craft")
+g.Click(g.FindButton("Viewing: Any crafter"))
+g.Click([b for b in L(w.charMenu.buttons) if b.who == "Weaver-Earthwind"][0])
+check("back to your own recipes", g.FindButton("Character: Weaver") is not None and "Copper Bar" not in row_names(g)
+      and "Smelt Copper" in row_names(g))
+g.RunSlash("/cibi any black")
+check("/cibi any <profession> opens on it", g.CraftItOrBuyItDB.tab == "Blacksmithing" and ns.viewKey == "*"
+      and "Rough Sharpening Stone" in row_names(g))
+g.RunSlash("/cibi any zzz")
+check("an unknown profession says so", any("no crafting profession starts with" in l for l in chat(g)))
+g.RunSlash("/cibi status")
+check("status says whether ingredients are readable", any("ingredients readable: yes" in l for l in chat(g)))
+lua.execute("TIPLINES = {}")
+ns.AddTooltipLine(g.GameTooltip, 2454)
+check("tooltip on an item only others can craft names the profession", "(Alchemy)" in strip(g.TipText())
+      and "Craft 34c" in strip(g.TipText()))
+g.CraftItOrBuyItDB.tooltipAny = False
+lua.execute("TIPLINES = {}; ADDON_NS.dataVersion = ADDON_NS.dataVersion + 1")
+ns.AddTooltipLine(g.GameTooltip, 2454)
+check("...and can be turned off", strip(g.TipText()) == "")
+saved = g.SaveVariables()
+check("the list isn't written to saved data", g.CraftItOrBuyItDB.chars["*"] is None)
+done(g)
+lua, g = session(saved=saved, setup=ANY)
+ns = g.ADDON_NS
+check("basket and favorites for any crafter survive a reload", len(L(ns.BasketEntries())) == 1
+      and ns.EntryFor(ns.ANY, "Alchemy", 2329).fav is True)
+done(g)
+lua, g = session(saved=saved)  # a client that can't describe recipes
+g.RunSlash("/cibi any alchemy")
+g.FlushTimers()
+check("unreadable ingredients: says so, and keeps the basket", len(L(g.ADDON_NS.BasketEntries())) == 0
+      and len(L(g.CraftItOrBuyItDB.basket)) == 1 and any("hasn't given the ingredients" in t for t in visible_texts(g, "hasn't given")))
+done(g)
+lua, g = session()
+g.OpenTS(g.TAILORING)
+g.RunSlash("/cibi any tailoring")
+r = g.ADDON_NS.CatalogRecipe("Tailoring", 2385)
+check("recipes your characters know fill in, without their color", "Brown Linen Vest" in row_names(g) and r.diff is None)
+check("detail says who makes it", [x.who for x in L(g.ADDON_NS.OtherCrafters(g.ADDON_NS.EntryFor("*", "Tailoring", 2385), "*"))] == ["Weaver-Earthwind"])
+done(g)
+lua, g = session(setup=ANY + "SCHEM[2329][3][1][1] = 99002; OWN[99002] = { 5 }")
+e = g.ADDON_NS.EntryFor("*", "Alchemy", 2329)
+check("your soulbound ingredient can't be sent to a crafter", e.kind == "blocked")
+n = lua.eval("(function() local n = 0; C_Item.RequestLoadItemDataByID = function(id) if id == 424242 then n = n + 1 end end; "
+             "for i = 1, 20 do ADDON_NS.GetInfo(424242) end; return n end)()")
+check("an item the server doesn't have isn't asked for forever", n == 5)
 done(g)
 
 print()

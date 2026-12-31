@@ -1,13 +1,15 @@
 ## Interface: 16001
 ## Title: |cffff7d0aCraft It or Buy It|r
-## Notes: For every recipe you know: craft it or buy it, what sells for a profit, and the cheapest way to level, using Auctionator's prices. Type /cibi.
-## Version: 0.3.0
+## Notes: Craft it or buy it, for every recipe you know (or a guildie could make), what sells for a profit, and the cheapest way to level, using Auctionator's prices. Type /cibi.
+## Version: 0.4.0
 ## Author: pstatonvt
 ## IconTexture: Interface\AddOns\CraftItOrBuyIt\media\icon
 ## SavedVariables: CraftItOrBuyItDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
 Core.lua
+Recipes.lua
+Catalog.lua
 Engine.lua
 UI.lua
 Main.lua

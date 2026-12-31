@@ -5,6 +5,7 @@ local ADDON_NAME, ns = ...
 -- and the cheapest recipes to level a profession with.
 --
 -- Files: Core.lua (saved data, reading the client, prices, reading profession windows),
+-- Recipes.lua (which recipes exist), Catalog.lua (recipes for professions you don't have),
 -- Engine.lua (costing, list building, shopping lists), UI.lua (windows, tooltips, buttons),
 -- Main.lua (slash commands and events). They share one namespace table, `ns`.
 --
@@ -12,7 +13,7 @@ local ADDON_NAME, ns = ...
 --   * Professions: your skill list, so the tabs appear on their own.
 --   * Recipes: the profession window. Classic-style clients only expose recipe details while
 --     that window is open, so each profession is read when you open it and remembered per
---     character. Nothing is hard-coded, so Forever's own recipes work automatically.
+--     character. Recipes nobody on your account knows come from Catalog.lua.
 --   * Prices: Auctionator's public API v1 (TSM as a fallback), plus vendor prices recorded
 --     when you open a merchant.
 
@@ -47,6 +48,7 @@ local DEFAULTS = {
     supplyWarning = true,    -- "(only 2 seen)" when the last scan saw fewer than you'd buy
     staleDays = 2,           -- prices this many days old or more get an age warning
     tooltip = true,          -- craft/buy line on item tooltips
+    tooltipAny = true,       -- ...also on items only another player could craft
     tooltipInCombat = false,
     profButton = true,       -- "Craft or Buy?" button on the profession window
     sharedFavorites = false, -- one favorites list for every character
@@ -57,7 +59,7 @@ local DEFAULTS = {
     tab = "All",
 }
 local BOOLEANS = { "onlyCraftWins", "onlyProfitable", "hideGreen", "hideTrivial", "showCraftOnly", "favoritesOnly",
-    "nested", "useOwned", "countBank", "supplyWarning", "tooltip", "tooltipInCombat", "profButton", "sharedFavorites",
+    "nested", "useOwned", "countBank", "supplyWarning", "tooltip", "tooltipAny", "tooltipInCombat", "profButton", "sharedFavorites",
     "showMinimap" }
 local LIMITS = { staleDays = { 1, 7, 1 }, rows = { 12, 30, 1 }, scale = { 0.7, 1.3, 0.05 } }
 local MAX_REAGENTS, MAX_RECIPES, MAX_VENDOR, MAX_FAVORITES, MAX_BASKET = 12, 1500, 4000, 500, 50
@@ -200,6 +202,7 @@ local function SanitizeDB(d)
     if type(d.hinted) ~= "boolean" then d.hinted = nil end
     d.chars = SanitizeChars(d.chars)
     d.favorites = SanitizeFavorites(d.favorites)
+    d.catalogFavorites = SanitizeFavorites(d.catalogFavorites) -- starred under "Any crafter"
     d.basket = SanitizeBasket(d.basket)
     local vendor, n = {}, 0
     if type(d.vendor) == "table" then
@@ -324,9 +327,14 @@ local function PlayerKey()
 end
 ns.PlayerKey = PlayerKey
 
+-- Stands for "any crafter" wherever a character key is used (see Catalog.lua).
+local ANY = "*"
+ns.ANY = ANY
+
 -- Data for a character (the logged-in one by default), created when missing.
 local function CharData(who)
     who = who or PlayerKey()
+    if who == ANY then return ns.CatalogData() end
     local c = db.chars[who]
     if not c then
         c = { profs = {}, favorites = {} }
@@ -339,7 +347,7 @@ ns.CharData = CharData
 -- Whose recipes the window shows: nil means the logged-in character.
 ns.viewKey = nil
 function ns.ViewKey()
-    if ns.viewKey and db.chars[ns.viewKey] then return ns.viewKey end
+    if ns.viewKey == ANY or (ns.viewKey and db.chars[ns.viewKey]) then return ns.viewKey end
     ns.viewKey = nil
     return PlayerKey()
 end
@@ -347,6 +355,7 @@ function ns.IsViewingSelf() return ns.ViewKey() == PlayerKey() end
 
 -- "Name" for characters on your realm, "Name-Realm" otherwise.
 function ns.ShortName(who)
+    if who == ANY then return "Any crafter" end
     local mine = Str(Call(GetRealmName)) or ""
     local name, realm = who:match("^(.-)%-(.*)$")
     if name and realm == mine then return name end
@@ -375,9 +384,18 @@ local function SpellIDFromLink(link)
     return link and tonumber(link:match("enchant:(%d+)") or link:match("spell:(%d+)")) or nil
 end
 
+-- Asks for an item a few times at most: one the server doesn't have would otherwise be asked
+-- for again on every redraw.
+local asked = {}
+local MAX_ASKS = 5
 local function RequestItem(id)
+    if (asked[id] or 0) >= MAX_ASKS then return end
+    asked[id] = (asked[id] or 0) + 1
     local fn = C_Item and C_Item.RequestLoadItemDataByID
     if type(fn) == "function" then pcall(fn, id) end
+end
+function ns.ItemMissing(id)
+    if IsNumber(id) then asked[id] = MAX_ASKS end
 end
 
 -------------------------------------------------------------------------------
@@ -499,8 +517,15 @@ local function RawCount(id, bank)
     return IsNumber(n) and n or 0
 end
 
-function ns.Owned(id)
-    return RawCount(id, db.countBank)
+-- bagsOnly: ignore the bank even when "Count my bank" is on (shopping lists: you shop with
+-- what you carry, not what's in the bank).
+function ns.Owned(id, bagsOnly)
+    return RawCount(id, (not bagsOnly) and db.countBank or false)
+end
+
+-- How many are in the bank only (bags + bank, minus bags).
+function ns.InBank(id)
+    return math.max(0, RawCount(id, true) - RawCount(id, false))
 end
 
 function ns.ItemLink(id)
@@ -681,6 +706,13 @@ local CRAFTING, WINDOW_ALIAS, OPEN_HINT -- name sets, built on first use
 local function SpellName(id)
     local fn = (C_Spell and C_Spell.GetSpellName) or GetSpellInfo
     return Str(Call(fn, id))
+end
+ns.SpellName = SpellName
+
+-- A profession's name in the client's language.
+function ns.LocalProfession(english)
+    local name = PROF_SPELLS[english] and SpellName(PROF_SPELLS[english])
+    return (name and name ~= "") and name or english
 end
 
 local function ProfessionNames()
@@ -900,6 +932,30 @@ local function ReadCraftWindow()
     return out
 end
 
+-- A recipe's schematic, its ingredients, and whether all of them could be read. Works for any
+-- recipe, known or not, with no window open.
+function ns.ReadSchematic(id)
+    local T = rawget(_G, "C_TradeSkillUI")
+    local sch = type(T) == "table" and Call(T.GetRecipeSchematic, id, false) or nil
+    local reagents, ok = {}, sch ~= nil
+    local slots = Field(sch, "reagentSlotSchematics")
+    if type(slots) == "table" then
+        for _, slot in ipairs(slots) do
+            local qty, rtype = Field(slot, "quantityRequired"), Field(slot, "reagentType")
+            local first = Field(Field(slot, "reagents"), 1)
+            local itemID = Field(first, "itemID")
+            if rtype == nil or rtype == 1 then -- basic reagents only, not optional ones
+                if IsNumber(itemID) and IsNumber(qty) and qty > 0 then
+                    reagents[#reagents + 1] = { itemID, qty }
+                else
+                    ok = false
+                end
+            end
+        end
+    end
+    return sch, reagents, ok
+end
+
 -- Newer clients (C_TradeSkillUI with recipe schematics), used only when the classic API is absent.
 local MODERN_DIFF = { [0] = "optimal", [1] = "medium", [2] = "easy", [3] = "trivial" }
 local function ReadModernWindow()
@@ -922,23 +978,7 @@ local function ReadModernWindow()
         local id = ids[i]
         local ri = IsNumber(id) and Call(T.GetRecipeInfo, id)
         if Field(ri, "learned") == true and Field(ri, "type") ~= "header" then
-            local sch = Call(T.GetRecipeSchematic, id, false)
-            local reagents, ok = {}, sch ~= nil
-            local slots = Field(sch, "reagentSlotSchematics")
-            if type(slots) == "table" then
-                for _, slot in ipairs(slots) do
-                    local qty, rtype = Field(slot, "quantityRequired"), Field(slot, "reagentType")
-                    local first = Field(Field(slot, "reagents"), 1)
-                    local itemID = Field(first, "itemID")
-                    if rtype == nil or rtype == 1 then -- basic reagents only, not optional ones
-                        if IsNumber(itemID) and IsNumber(qty) and qty > 0 then
-                            reagents[#reagents + 1] = { itemID, qty }
-                        else
-                            ok = false
-                        end
-                    end
-                end
-            end
+            local sch, reagents, ok = ns.ReadSchematic(id)
             if ok and #reagents > 0 then
                 local cd = CooldownLeft(T.GetRecipeCooldown, id)
                 local r = SanitizeRecipe({ name = Str(Field(ri, "name")) or ("recipe " .. id), item = Field(sch, "outputItemID"),

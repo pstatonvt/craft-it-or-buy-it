@@ -29,9 +29,15 @@ ns.AvgMade = AvgMade
 
 -- Everything `who` can craft, by the item it makes (cached until recipes change).
 local producerCache = {}
-local function Producers(who)
-    local cached = producerCache[who]
+local function Producers(who, prof)
+    local cacheKey = who == ns.ANY and (who .. (prof or "")) or who
+    local cached = producerCache[cacheKey]
     if cached and cached.version == ns.dataVersion then return cached.map end
+    if who == ns.ANY then
+        local map = ns.CatalogProducers(prof)
+        producerCache[cacheKey] = { version = ns.dataVersion, map = map }
+        return map
+    end
     local map = {}
     for _, p in pairs(ns.CharData(who).profs) do
         for _, r in pairs(p.recipes) do
@@ -46,10 +52,11 @@ local function Producers(who)
 end
 ns.Producers = Producers
 
--- A costing context: memoized ingredient prices and bag counts for one pass.
-local function NewContext(who)
+-- A costing context: memoized ingredient prices and bag counts for one pass. For "any crafter"
+-- it's also tied to a profession: a crafter makes their own ingredients, not everyone else's.
+local function NewContext(who, prof)
     who = who or ns.ViewKey()
-    return { who = who, unit = {}, visiting = {}, owned = {}, producers = Producers(who) }
+    return { who = who, unit = {}, visiting = {}, owned = {}, producers = Producers(who, prof) }
 end
 ns.NewContext = NewContext
 
@@ -104,7 +111,8 @@ EvaluateCraft = function(r, c, depth)
             line.age = (u.source == "ah") and ns.AHAge(id) or nil
         end
         if u.source == "bound" or u.source == "none" then
-            if depth == 0 and line.have >= n then
+            -- (A soulbound one can't be sent to another crafter, though.)
+            if depth == 0 and line.have >= n and not (u.source == "bound" and c.who == ns.ANY) then
                 -- Can't buy it, but you have enough: it costs you nothing to use.
                 line.source, line.cost = "yours", 0
             else
@@ -143,7 +151,8 @@ local function Evaluate(r, c)
     local e = EvaluateCraft(r, c, 0)
     e.chance = CHANCE[r.diff or ""]
     if e.chance and e.complete then e.perPoint = e.total / e.chance end
-    if c.who == ns.PlayerKey() then e.canMake = CanMake(e, c) end
+    e.any = c.who == ns.ANY or nil
+    if c.who == ns.PlayerKey() or (e.any and not e.blocked) then e.canMake = CanMake(e, c) end
     if r.cdUntil then
         local now = ns.Now()
         if now and r.cdUntil > now then e.cdLeft = r.cdUntil - now end
@@ -225,7 +234,8 @@ function ns.VerdictLong(e)
         for _, m in ipairs(e.missing) do
             if m.bound then names[#names + 1] = ItemName(m.id, m.name) end
         end
-        return C_BAD .. "Needs " .. table.concat(names, ", ") .. "|r: soulbound, and you don't have enough"
+        return C_BAD .. "Needs " .. table.concat(names, ", ") .. "|r: soulbound, " ..
+            (e.any and "so the crafter needs their own" or "and you don't have enough")
     end
     if k == "unknown" then return C_DIM .. "Can't tell yet|r: no price for " .. MissingText(e, 3) end
     return C_DIM .. "Craft only|r: " .. (e.reason or "")
@@ -374,7 +384,7 @@ local SORTERS = {
 function ns.BuildRows(tab, search, mode, who, force, raw)
     mode = mode or db.mode
     who = who or ns.ViewKey()
-    local c = NewContext(who)
+    local c = NewContext(who, tab)
     local favs = Favorites(who)
     local rows, total = {}, 0
     for pname, p in pairs(ns.CharData(who).profs) do
@@ -443,10 +453,15 @@ end
 
 -- An evaluated entry for a stored recipe, or nil when it's gone.
 local function EntryFor(who, prof, key, c)
-    local p = db.chars[who] and db.chars[who].profs[prof]
-    local r = p and p.recipes[key]
+    local r
+    if who == ns.ANY then
+        r = ns.CatalogRecipe(prof, key)
+    else
+        local p = db.chars[who] and db.chars[who].profs[prof]
+        r = p and p.recipes[key]
+    end
     if not r then return nil end
-    local e = Evaluate(r, c or NewContext(who))
+    local e = Evaluate(r, c or NewContext(who, prof))
     e.prof, e.key = prof, key
     e.fav = Favorites(who)[EntryID(e)] == true
     e.sortName = DisplayName(e):lower()
@@ -481,6 +496,16 @@ function ns.TooltipEntry(itemID)
             break
         end
     end
+    -- Nobody on this account makes it: what would it cost to have it made?
+    if not found and db.tooltipAny then
+        for _, m in ipairs(ns.CatalogMakers(itemID) or {}) do
+            local e = EntryFor(ns.ANY, m.prof, m.key)
+            if e and e.craftUnit and e.kind ~= "craftonly" and (not found or e.craftUnit < found.craftUnit) then
+                e.who = ns.ANY
+                found = e
+            end
+        end
+    end
     tipCache[itemID] = found
     return found or nil
 end
@@ -492,23 +517,22 @@ local SHOPPING_LIST_NAME = "Craft It or Buy It"
 ns.SHOPPING_LIST_NAME = SHOPPING_LIST_NAME
 
 -- What to buy for a list of { e, amount, c }: the item itself when buying wins, otherwise the
--- ingredients (and the ingredients of ingredients you'd rather craft), minus what you have.
+-- ingredients (and the ingredients of ingredients you'd rather craft), minus what's in your bags.
 -- What you have is shared out across the whole list. Returns the auction house list, then
 -- what to buy from a vendor.
 local function ShoppingNeeds(items)
     local needs, order, vendorOrder, left = {}, {}, {}, {}
-    local own = NewContext(ns.PlayerKey())
     local function add(id, n, name, fromVendor)
         if n <= 0 then return end
         if not needs[id] then
-            needs[id] = { id = id, name = ItemName(id, name), need = 0 }
+            needs[id] = { id = id, name = ItemName(id, name), need = 0, bank = ns.InBank(id) }
             local list = fromVendor and vendorOrder or order
             list[#list + 1] = needs[id]
         end
         needs[id].need = needs[id].need + n
     end
-    local function take(id, n) -- use what you own first
-        if left[id] == nil then left[id] = OwnedIn(own, id) end
+    local function take(id, n) -- use what's in your bags first (never the bank)
+        if left[id] == nil then left[id] = ns.Owned(id, true) end
         local used = math.min(left[id], n)
         left[id] = left[id] - used
         return n - used
@@ -545,38 +569,51 @@ local function MakeShoppingList(items, what)
         Print("making a shopping list needs Auctionator.")
         return false
     end
+    -- Vendor items (vials, thread, flux...) go on the list too, after the auction house items,
+    -- so the list is everything you need; chat says which ones a vendor sells for less.
     local order, vendorOrder = ShoppingNeeds(items)
-    local vendorParts = {}
-    for _, n in ipairs(vendorOrder) do vendorParts[#vendorParts + 1] = n.need .. " " .. n.name end
-    local vendorText = #vendorParts > 0 and (" From a vendor: " .. table.concat(vendorParts, ", ") .. ".") or ""
-    if #order == 0 then
-        if #vendorParts > 0 then
-            Print("nothing to buy on the auction house." .. vendorText)
-        else
-            Print("you already have everything for " .. what .. ". Nothing to buy.")
-        end
+    if #order == 0 and #vendorOrder == 0 then
+        Print("you already have everything for " .. what .. ". Nothing to buy.")
         return false
     end
-    local strings, parts = {}, {}
-    for _, n in ipairs(order) do
-        local s = Call(api.ConvertToSearchString, ADDON_NAME, { searchString = n.name, isExact = true, quantity = n.need })
-        if type(s) == "string" then
-            strings[#strings + 1] = s
-            parts[#parts + 1] = n.need .. " " .. n.name
+    local strings, parts, vendorParts, bankParts = {}, {}, {}, {}
+    local function put(list, into)
+        for _, n in ipairs(list) do
+            local s = Call(api.ConvertToSearchString, ADDON_NAME, { searchString = n.name, isExact = true, quantity = n.need })
+            if type(s) == "string" then
+                strings[#strings + 1] = s
+                into[#into + 1] = n.need .. " " .. n.name
+                if n.bank > 0 then bankParts[#bankParts + 1] = n.bank .. " " .. n.name end
+            end
         end
+    end
+    put(order, parts)
+    put(vendorOrder, vendorParts)
+    if #strings == 0 then
+        Print("Auctionator couldn't make search terms for the shopping list.")
+        return false
     end
     local ok, err = pcall(api.CreateShoppingList, ADDON_NAME, SHOPPING_LIST_NAME, strings)
     if not ok then
         Print("Auctionator refused the shopping list: " .. tostring(err))
         return false
     end
-    Print("made the Auctionator shopping list \"" .. SHOPPING_LIST_NAME .. "\": " .. table.concat(parts, ", ") ..
+    local all = {}
+    for _, p in ipairs(parts) do all[#all + 1] = p end
+    for _, p in ipairs(vendorParts) do all[#all + 1] = p end
+    local vendorText = #vendorParts > 0
+        and (" Cheaper from a vendor: " .. table.concat(vendorParts, ", ") .. ".") or ""
+    Print("made the Auctionator shopping list \"" .. SHOPPING_LIST_NAME .. "\": " .. table.concat(all, ", ") ..
         ". At the auction house, open Auctionator's Shopping tab." .. vendorText)
+    if #bankParts > 0 then
+        Print("in your bank (not taken off the list, since only your bags count): " ..
+            table.concat(bankParts, ", ") .. ".")
+    end
     return true
 end
 
 function ns.ShopFor(e, amount)
-    return MakeShoppingList({ { e = e, amount = amount, c = NewContext(ns.ViewKey()) } },
+    return MakeShoppingList({ { e = e, amount = amount, c = NewContext(ns.ViewKey(), e.prof) } },
         amount .. " " .. DisplayName(e))
 end
 
@@ -600,18 +637,22 @@ end
 function ns.BasketRemove(i) table.remove(db.basket, i) end
 function ns.BasketClear() for i = #db.basket, 1, -1 do db.basket[i] = nil end end
 
--- The basket as evaluated entries (recipes that no longer exist are dropped).
+-- The basket as evaluated entries; `index` is the place in db.basket. A character's recipe that
+-- no longer exists is dropped; an "any crafter" one the client can't describe yet is only left out.
 function ns.BasketEntries()
     local out, contexts = {}, {}
+    local function context(b)
+        local id = b.who .. "/" .. (b.who == ns.ANY and b.prof or "")
+        contexts[id] = contexts[id] or NewContext(b.who, b.prof)
+        return contexts[id]
+    end
     for i = #db.basket, 1, -1 do
         local b = db.basket[i]
-        contexts[b.who] = contexts[b.who] or NewContext(b.who)
-        local e = EntryFor(b.who, b.prof, b.key, contexts[b.who])
-        if not e then table.remove(db.basket, i) end
+        if b.who ~= ns.ANY and not EntryFor(b.who, b.prof, b.key, context(b)) then table.remove(db.basket, i) end
     end
-    for _, b in ipairs(db.basket) do
-        local e = EntryFor(b.who, b.prof, b.key, contexts[b.who])
-        if e then out[#out + 1] = { e = e, amount = b.amount, c = contexts[b.who], who = b.who } end
+    for i, b in ipairs(db.basket) do
+        local e = EntryFor(b.who, b.prof, b.key, context(b))
+        if e then out[#out + 1] = { e = e, amount = b.amount, c = context(b), who = b.who, index = i } end
     end
     return out
 end

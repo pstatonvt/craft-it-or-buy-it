@@ -54,6 +54,9 @@ local function PrintStatus()
     end
     print("  Professions: " .. (#names > 0 and table.concat(names, ", ") or "none found"))
     ns.Fact("professions", (table.concat(names, ", "):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")))
+    local works = ns.CatalogWorks()
+    ns.Fact("anyCrafter", works)
+    print("  Any crafter: " .. ns.CatalogCount() .. " recipes listed   ingredients readable: " .. Mark(works))
     local others = #ns.CharacterList() - 1
     if others > 0 then print("  Other characters with recipes: " .. others) end
     local v = 0
@@ -123,6 +126,7 @@ local function PrintHelp()
     print("  /cibi profit - the recipes that make the most when sold")
     print("  /cibi level - the cheapest skill points")
     print("  /cibi basket - make the shopping list for everything in the basket")
+    print("  /cibi any [profession] - recipes for professions you don't have (would a guildie make it for less?)")
     print("  /cibi status - what the addon can see on this client")
     print("  /cibi forget <profession|all> - forget recipes read on this character")
     print("  /cibi minimap - show or hide the minimap button")
@@ -151,6 +155,8 @@ SlashCmdList.CRAFTITORBUYIT = function(msg)
         PrintTop("level")
     elseif cmd == "basket" then
         ns.ShopBasket()
+    elseif cmd == "any" or cmd == "guildie" then
+        ns.OpenAnyCrafter(arg)
     elseif cmd == "status" then
         PrintStatus()
     elseif cmd == "forget" then
@@ -226,7 +232,8 @@ local handlers = {
             if ok and n and n > 0 then QueueWindowRefresh() end
         end)
     end,
-    GET_ITEM_INFO_RECEIVED = function()
+    GET_ITEM_INFO_RECEIVED = function(id, success)
+        if success == false then ns.ItemMissing(id) return end
         if ns.waitingForItems then QueueWindowRefresh(0.5) end
     end,
     BAG_UPDATE_DELAYED = function() QueueWindowRefresh(0.5) end,

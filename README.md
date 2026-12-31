@@ -2,6 +2,7 @@
 
 For every recipe you know, Craft It or Buy It tells you whether it's cheaper to buy the
 ingredients and craft the item yourself, or to buy the finished item on the auction house.
+It can do the same for professions you don't have: send a guildie the materials, or buy it now?
 It also shows what sells for a profit and the cheapest way to level a profession. It uses
 the prices Auctionator has already scanned. Made for WoW Forever.
 
@@ -29,14 +30,22 @@ the prices Auctionator has already scanned. Made for WoW Forever.
   from your bags right now, and which of your other characters also know it.
 - **Shopping lists and a basket.** Make an **Auctionator shopping list** for any amount of
   one recipe, or add several recipes to the basket and make one list for all of them.
-  Ingredients you'd rather craft are broken down into theirs, vendor items are listed in
-  chat, and what you already have is subtracted.
+  Ingredients you'd rather craft are broken down into theirs, vendor items (vials, thread)
+  are on the list too (chat says which a vendor sells for less), and what you already have
+  is subtracted.
 - **On item tooltips.** Hover anything you (or one of your characters) can craft to see
-  its crafting cost, its price, and which is cheaper.
+  its crafting cost, its price, and which is cheaper. Items only someone else could craft get
+  the line too, with the profession's name (you can turn that off).
 - **On the profession window.** A "Craft or Buy?" button opens the addon on the recipe you
   have selected there.
 - **Your other characters.** Pick any character you've opened profession windows on to see
   their recipes, priced with today's prices.
+- **Any crafter: professions you don't have.** Click "+ Any crafter" (or type `/cibi any`) to
+  see about 2,000 recipes from all nine crafting professions, whether or not anyone on your
+  account knows them. Each one shows what the materials cost against buying the item, and the
+  skill the crafter needs, and you can make a shopping list of materials to mail. No other
+  recipe addon is needed. Postage and tips aren't counted, and leveling is only for your own
+  recipes. A handful of recipes with no known source are left out.
 - **Favorites.** Star the recipes you make often and they're always listed at the very
   top, whatever the sort, and even when a filter would hide them. Favorites can be per
   character or shared by all of them. The minimap button's tooltip shows their verdicts.
@@ -50,6 +59,8 @@ the prices Auctionator has already scanned. Made for WoW Forever.
 - `/cibi list` prints the recipes most worth crafting instead of buying right now.
 - `/cibi profit` prints the recipes that make the most when sold.
 - `/cibi level` prints the cheapest skill points.
+- `/cibi any [profession]` opens the recipes for professions you don't have, for example
+  `/cibi any alchemy`.
 - `/cibi basket` makes the shopping list for everything in the basket.
 - `/cibi options`, `/cibi status`, `/cibi minimap`, `/cibi reset`,
   `/cibi forget <profession|all>`, `/cibi help`.
@@ -60,7 +71,7 @@ the prices Auctionator has already scanned. Made for WoW Forever.
 Options: price ingredients you can craft at the cheaper of crafting or buying them (on by
 default); count ingredients you already have as free (off by default, because using them
 means not selling them); count your bank; warn about thin supply; when a price counts as
-old; the tooltip line (and whether it shows in combat); the profession-window button;
+old; the tooltip line (whether it shows in combat, and for items only others can craft); the profession-window button;
 shared favorites; how many rows the list shows; window scale.
 
 ## Installation
@@ -72,7 +83,9 @@ windows once.
 
 ## License
 
-MIT
+MIT. The list of recipes in `Recipes.lua` is compiled from the
+[What's Training?](https://www.curseforge.com/wow/addons/whats-training) addon's data (MIT);
+its license is included in that file.
 
 ## Support
 
